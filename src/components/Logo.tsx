@@ -1,22 +1,21 @@
-export default function Logo() {
+interface LogoProps {
+  className?: string
+}
+
+// Identik dengan ikon resmi Hans Logistik (hans v2/src/components/Logo.tsx)
+export default function Logo({ className = 'h-8 w-auto shrink-0' }: LogoProps) {
   return (
     <svg
-      width="36"
-      height="36"
-      viewBox="0 0 36 36"
+      viewBox="0 0 100 100"
       fill="none"
-      aria-label="Resi Parser logo"
       xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden="true"
     >
-      <rect width="36" height="36" rx="10" fill="var(--color-primary-dim)" stroke="var(--color-primary-border)" strokeWidth="1" />
-      <path
-        d="M11 9h10l7 7v13a2 2 0 0 1-2 2H11a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2Z"
-        stroke="var(--color-primary)"
-        strokeWidth="1.7"
-        strokeLinejoin="round"
-      />
-      <path d="M21 9v8h7" stroke="var(--color-primary)" strokeWidth="1.7" strokeLinejoin="round" />
-      <path d="M13 20h10M13 24h7" stroke="var(--color-primary)" strokeWidth="2" strokeLinecap="round" />
+      <g transform="translate(18.32 2) scale(0.96)">
+        <path d="M29.4 0H52.4L24.6 74.4H0L29.4 0Z" fill="#102636" />
+        <path d="M36.5 43.4L66.1 58.4L49.8 100H28.5L43.2 60.6L36.5 43.4Z" fill="#3E7DA3" />
+      </g>
     </svg>
   )
 }

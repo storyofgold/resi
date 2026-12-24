@@ -1,106 +1,173 @@
 @import "tailwindcss";
 
-:root {
-  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
-
-  /* Surfaces */
-  --color-bg: #0f1117;
-  --color-surface: #161b22;
-  --color-surface-2: #1c2230;
-  --color-border: rgba(255,255,255,0.08);
-  --color-border-strong: rgba(255,255,255,0.14);
-
-  /* Text */
-  --color-text: rgba(255,255,255,0.92);
-  --color-text-muted: rgba(255,255,255,0.50);
-  --color-text-faint: rgba(255,255,255,0.28);
-
-  /* Accent (teal) */
-  --color-primary: #01b8c2;
-  --color-primary-dim: rgba(1,184,194,0.15);
-  --color-primary-border: rgba(1,184,194,0.35);
-
-  /* Semantic */
-  --color-success: #22c55e;
-  --color-success-dim: rgba(34,197,94,0.15);
-  --color-warning: #f59e0b;
-  --color-warning-dim: rgba(245,158,11,0.12);
-  --color-error: #ef4444;
-  --color-error-dim: rgba(239,68,68,0.12);
-
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 20px;
+@theme {
+  --color-brand-dark: #102636;
+  --color-brand-primary: #3E7DA3;
+  --color-brand-50: #F3F8FB;
+  --color-brand-100: #E4EEF5;
+  --color-brand-200: #C9DCE9;
+  --color-brand-600: #356B8C;
+  --color-brand-700: #2A5671;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 84px;
+  }
 
-html {
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  scroll-behavior: smooth;
-  scroll-padding-top: 80px;
+  body {
+    @apply min-h-dvh bg-slate-50 font-sans text-slate-700 antialiased;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    @apply text-brand-dark;
+    text-wrap: balance;
+  }
+
+  ::selection {
+    @apply bg-brand-primary/20 text-brand-dark;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-brand-primary);
+    outline-offset: 2px;
+  }
+
+  a[href],
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  summary,
+  select:not(:disabled),
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled),
+  label[for] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled {
+    cursor: not-allowed;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
 }
 
-body {
-  min-height: 100dvh;
-  font-family: var(--font-body);
-  font-size: 14px;
-  line-height: 1.6;
-  color: var(--color-text);
-  background-color: var(--color-bg);
+@layer components {
+  .card {
+    @apply rounded-2xl border border-slate-200/80 bg-white;
+  }
+
+  .field {
+    @apply w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-500 transition-colors focus:border-brand-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary/25;
+  }
+
+  .table-head {
+    @apply bg-slate-50/90 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-600;
+  }
+
+  .editable-cell {
+    @apply rounded-md px-2 py-1 -mx-2 -my-1 transition-colors hover:bg-brand-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-primary;
+  }
 }
 
-/* Scrollbar */
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.25); }
-
-/* Focus ring */
-:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
+/* Motif tombol timbul dari Hans Logistik v2: hierarki fisik hanya untuk aksi utama dan sekunder. */
+.btn-raised,
+.btn-raised-quiet {
+  transition:
+    transform 140ms ease,
+    box-shadow 140ms ease,
+    background-color 180ms ease,
+    border-color 180ms ease;
 }
 
-input, button, textarea, select { font: inherit; color: inherit; }
-img, svg { display: block; }
-button { cursor: pointer; }
-
-/* Mono */
-.mono { font-family: var(--font-mono); }
-
-/* Animate shimmer */
-@keyframes shimmer {
-  0% { background-position: -200% 0; }
-  100% { background-position: 200% 0; }
+.btn-raised {
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.18) 0%,
+    rgba(255, 255, 255, 0.03) 44%,
+    rgba(0, 0, 0, 0.1) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.16),
+    0 1px 2px rgba(16, 38, 54, 0.18),
+    0 8px 14px -10px rgba(16, 38, 54, 0.55);
 }
 
-/* Progress bar pulse */
-@keyframes pulse-bar {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.7; }
+.btn-raised:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.16),
+    0 2px 4px rgba(16, 38, 54, 0.2),
+    0 12px 20px -12px rgba(16, 38, 54, 0.58);
 }
 
-/* Fade in */
-@keyframes fade-in {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
+.btn-raised:active:not(:disabled) {
+  transform: translateY(1px);
+  background-image: linear-gradient(180deg, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0.14) 100%);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.2),
+    0 1px 1px rgba(16, 38, 54, 0.14);
 }
 
-.animate-fade-in {
-  animation: fade-in 0.2s ease forwards;
+.btn-raised:disabled {
+  background-image: none;
+  box-shadow: none;
+  transform: none;
 }
 
-/* Table row hover */
-tr:hover td {
-  background: rgba(255,255,255,0.025);
+.btn-raised-quiet {
+  background-image: linear-gradient(180deg, #ffffff 0%, #f5f9fb 100%);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    inset 0 -1px 0 rgba(16, 38, 54, 0.06),
+    0 1px 2px rgba(16, 38, 54, 0.06),
+    0 6px 10px -8px rgba(16, 38, 54, 0.24);
 }
 
-[contenteditable]:focus {
-  outline: 1px solid var(--color-primary);
-  border-radius: 3px;
+.btn-raised-quiet:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    inset 0 -1px 0 rgba(16, 38, 54, 0.06),
+    0 2px 4px rgba(16, 38, 54, 0.08),
+    0 10px 16px -10px rgba(16, 38, 54, 0.28);
+}
+
+.btn-raised-quiet:active:not(:disabled) {
+  transform: translateY(1px);
+  background-image: linear-gradient(180deg, #f2f7fa 0%, #ffffff 100%);
+  box-shadow: inset 0 2px 4px rgba(16, 38, 54, 0.1), 0 1px 1px rgba(16, 38, 54, 0.06);
+}
+
+.btn-raised-quiet:disabled {
+  background-image: none;
+  box-shadow: none;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-raised,
+  .btn-raised-quiet {
+    transition: none;
+  }
+
+  .btn-raised:hover:not(:disabled),
+  .btn-raised:active:not(:disabled),
+  .btn-raised-quiet:hover:not(:disabled),
+  .btn-raised-quiet:active:not(:disabled) {
+    transform: none;
+  }
 }

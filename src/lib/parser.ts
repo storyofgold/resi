@@ -63,7 +63,7 @@ export function parseIDR(raw: string): number {
 }
 
 export function formatIDR(n: number): string {
-  return n ? 'Rp ' + n.toLocaleString('id-ID') : '—'
+  return n ? 'Rp ' + n.toLocaleString('id-ID') : '-'
 }
 
 type Expedition = 'AUTOKIRIM' | 'JNT' | 'LION_OFFICIAL' | 'IDE' | 'SAP' | 'UNKNOWN'

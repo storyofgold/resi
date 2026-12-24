@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo } from 'react'
+import { useState, useCallback, useMemo, useRef } from 'react'
 import type { ResiRow } from './types'
 import { parsePdfFile, parseRawText, isLibraryReady } from './lib/parser'
 import { STORES, getStoreById } from './lib/stores'
@@ -12,51 +12,6 @@ import DropZone from './components/DropZone'
 import StatsBar from './components/StatsBar'
 import ResultTable from './components/ResultTable'
 
-const BTN_BASE: React.CSSProperties = {
-  border: '1px solid var(--color-border-strong)',
-  background: 'rgba(255,255,255,0.06)',
-  color: 'var(--color-text)',
-  borderRadius: 'var(--radius-md)',
-  padding: '8px 14px',
-  fontSize: 13,
-  fontWeight: 500,
-  transition: 'background 0.15s, border-color 0.15s',
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 6,
-}
-
-const BTN_PRIMARY: React.CSSProperties = {
-  ...BTN_BASE,
-  background: 'var(--color-primary)',
-  border: '1px solid transparent',
-  color: '#fff',
-}
-
-const BTN_SUCCESS: React.CSSProperties = {
-  ...BTN_BASE,
-  background: 'rgba(34,197,94,0.15)',
-  border: '1px solid rgba(34,197,94,0.30)',
-  color: 'var(--color-success)',
-}
-
-const PANEL: React.CSSProperties = {
-  background: 'var(--color-surface)',
-  border: '1px solid var(--color-border)',
-  borderRadius: 'var(--radius-xl)',
-  padding: '24px',
-}
-
-const INPUT_STYLE: React.CSSProperties = {
-  background: 'var(--color-bg)',
-  border: '1px solid var(--color-border)',
-  borderRadius: 'var(--radius-md)',
-  padding: '7px 12px',
-  color: 'var(--color-text)',
-  fontSize: 13,
-  outline: 'none',
-}
-
 function pickMajorityStoreId(rows: ResiRow[]): string {
   const counts: Record<string, number> = {}
   for (const r of rows) {
@@ -69,12 +24,14 @@ function pickMajorityStoreId(rows: ResiRow[]): string {
 export default function App() {
   const [files, setFiles] = useState<File[]>([])
   const [rows, setRows] = useState<ResiRow[]>([])
-  const [status, setStatus] = useState('Menunggu file…')
+  const [status, setStatus] = useState('')
+  const [errorBanner, setErrorBanner] = useState('')
   const [progress, setProgress] = useState(0)
   const [parsing, setParsing] = useState(false)
   const [search, setSearch] = useState('')
   const [merge, setMerge] = useState(true)
   const [ocrText, setOcrText] = useState('')
+  const [ocrOpenMobile, setOcrOpenMobile] = useState(false)
   const [libOk] = useState(() => isLibraryReady())
 
   // Pengaturan Toko & Kota Pengirim untuk Output Excel
@@ -82,6 +39,7 @@ export default function App() {
   const [manualStore, setManualStore] = useState(false)
   const [kotaPengirim, setKotaPengirim] = useState('')
 
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const { toasts, toast, dismiss } = useToast()
 
   const selectedStore = useMemo(() => getStoreById(selectedStoreId), [selectedStoreId])
@@ -140,20 +98,42 @@ export default function App() {
     setKotaPengirim(store.kota)
   }
 
-  const handleFiles = useCallback((chosen: File[]) => {
-    const pdfs = chosen.filter(f => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'))
-    if (!pdfs.length) { toast('Hanya file PDF yang diterima.', 'warn'); return }
-    setFiles(pdfs)
-    toast(`${pdfs.length} file PDF siap.`, 'info')
-  }, [toast])
+  const handleFiles = useCallback(
+    (chosen: File[]) => {
+      const pdfs = chosen.filter(f => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'))
+      if (!pdfs.length) {
+        setErrorBanner('File yang dipilih bukan PDF. Pilih file resi berformat .pdf.')
+        toast('Hanya file PDF yang diterima.', 'warn')
+        return
+      }
+      setErrorBanner('')
+      setFiles(pdfs)
+      toast(`${pdfs.length} file PDF siap diproses.`, 'info')
+    },
+    [toast]
+  )
+
+  const handleRemoveFile = useCallback((idx: number) => {
+    setFiles(prev => prev.filter((_, i) => i !== idx))
+  }, [])
 
   const handleParse = async () => {
-    if (!files.length) { toast('Pilih file dulu.', 'warn'); return }
-    if (!libOk) { toast('PDF.js gagal dimuat. Coba refresh halaman.', 'err'); return }
+    if (!files.length) {
+      toast('Pilih file PDF dulu.', 'warn')
+      return
+    }
+    if (!libOk) {
+      setErrorBanner('Mesin pembaca PDF gagal dimuat. Muat ulang halaman atau gunakan kolom Teks OCR di samping.')
+      toast('PDF.js gagal dimuat.', 'err')
+      return
+    }
 
     setParsing(true)
+    setErrorBanner('')
     setProgress(0)
     const parsed: ResiRow[] = []
+    const failedFiles: string[] = []
+    const emptyFiles: string[] = []
 
     for (let i = 0; i < files.length; i++) {
       setStatus(`Memproses ${i + 1}/${files.length}: ${files[i].name}`)
@@ -161,10 +141,10 @@ export default function App() {
       try {
         const result = await parsePdfFile(files[i])
         if (result.length) parsed.push(...result)
-        else toast(`Tidak ada resi ditemukan: ${files[i].name}`, 'warn')
+        else emptyFiles.push(files[i].name)
       } catch (err) {
         console.error(err)
-        toast(`Gagal parse: ${files[i].name}`, 'err')
+        failedFiles.push(files[i].name)
       }
     }
 
@@ -173,19 +153,35 @@ export default function App() {
     setProgress(100)
     setRows(nextRows)
     syncAutoDetectedStore(nextRows)
-    setStatus(`Selesai! ${parsed.length} resi ditemukan.`)
-    toast(`${parsed.length} resi berhasil diparsing.`, 'ok')
+
+    if (failedFiles.length || emptyFiles.length) {
+      const parts: string[] = []
+      if (failedFiles.length) parts.push(`Gagal dibaca: ${failedFiles.join(', ')}`)
+      if (emptyFiles.length) parts.push(`Tidak ada teks resi terbaca (mungkin PDF scan): ${emptyFiles.join(', ')}`)
+      setErrorBanner(`${parts.join('. ')}. Gunakan kolom Teks OCR jika file berupa hasil scan gambar.`)
+    }
+
+    setStatus(`Selesai. ${parsed.length} resi terbaca dari ${files.length} file.`)
+    if (parsed.length > 0) {
+      toast(`${parsed.length} resi berhasil diparsing.`, 'ok')
+    } else {
+      toast('Tidak ada resi terbaca dari file yang dipilih.', 'warn')
+    }
     setParsing(false)
   }
 
   const handleParseText = () => {
     const raw = ocrText.trim()
-    if (!raw) { toast('Teks kosong.', 'warn'); return }
+    if (!raw) {
+      toast('Teks OCR masih kosong.', 'warn')
+      return
+    }
     const parsed = applyStoreSelection(parseRawText(raw, 'teks-manual'))
     const nextRows = merge ? [...rows, ...parsed] : parsed
     setRows(nextRows)
     syncAutoDetectedStore(nextRows)
     setOcrText('')
+    setErrorBanner('')
     toast(`${parsed.length} resi berhasil diparsing dari teks.`, 'ok')
   }
 
@@ -200,23 +196,31 @@ export default function App() {
   const handleClear = () => {
     setRows([])
     setFiles([])
-    setStatus('Menunggu file…')
+    setStatus('')
+    setErrorBanner('')
     setProgress(0)
+    setSearch('')
     if (!manualStore) {
       setSelectedStoreId('')
       setKotaPengirim('')
     }
-    toast('Data dibersihkan.', 'info')
+    toast('Semua data dibersihkan.', 'info')
   }
 
   const handleCopyTSV = () => {
-    if (!rows.length) { toast('Tidak ada data untuk disalin.', 'warn'); return }
+    if (!rows.length) {
+      toast('Tidak ada data untuk disalin.', 'warn')
+      return
+    }
     copyTSV(rows, selectedStore?.name, kotaPengirim)
     toast('TSV berhasil disalin ke clipboard.', 'ok')
   }
 
   const handleExportXlsx = () => {
-    if (!rows.length) { toast('Tidak ada data untuk diekspor.', 'warn'); return }
+    if (!rows.length) {
+      toast('Tidak ada data untuk diekspor.', 'warn')
+      return
+    }
     const fname = exportXlsx(rows, {
       storeName: selectedStore?.name,
       kotaPengirim: kotaPengirim.trim() || selectedStore?.kota,
@@ -225,222 +229,376 @@ export default function App() {
   }
 
   return (
-    <div
-      style={{
-        minHeight: '100dvh',
-        background: 'radial-gradient(ellipse 900px 500px at 10% 10%, rgba(1,184,194,0.07), transparent 60%), var(--color-bg)',
-      }}
-    >
-      {/* Header */}
-      <header
-        style={{
-          borderBottom: '1px solid var(--color-border)',
-          background: 'rgba(15,17,23,0.85)',
-          backdropFilter: 'blur(12px)',
-          position: 'sticky',
-          top: 0,
-          zIndex: 100,
-        }}
-      >
-        <div style={{ maxWidth: 1360, margin: '0 auto', padding: '0 20px', height: 60, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <Logo />
-            <div>
-              <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: '-0.02em' }}>Resi PDF Parser</div>
-              <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>Hans Logistik · JNE · J&amp;T · J&amp;T Cargo · Lion Parcel</div>
+    <div className="flex min-h-dvh flex-col bg-slate-50">
+      {/* Header putih identik dengan Navbar hans v2 */}
+      <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-4 sm:gap-3 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            <Logo className="h-7 w-auto shrink-0 sm:h-9" />
+            <div className="flex min-w-0 items-baseline gap-2">
+              <span className="whitespace-nowrap text-[16px] font-extrabold leading-none tracking-tight text-brand-dark sm:text-2xl">
+                HANS <span className="text-brand-primary">LOGISTIK</span>
+              </span>
+              <span className="hidden border-l border-slate-200 pl-2 text-xs font-semibold text-slate-600 sm:inline">
+                Resi Parser
+              </span>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button style={BTN_BASE} onClick={handleClear}>Hapus semua</button>
-            <button style={BTN_SUCCESS} onClick={handleExportXlsx}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-              Export Excel
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={handleClear}
+              disabled={rows.length === 0 && files.length === 0}
+              aria-label="Hapus semua data"
+              title="Hapus semua data"
+              className="btn-raised-quiet inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:border-slate-300 disabled:opacity-45 sm:w-auto sm:px-4 sm:text-sm sm:font-semibold"
+            >
+              <svg className="sm:hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+              </svg>
+              <span className="hidden sm:inline">Hapus Semua</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportXlsx}
+              disabled={rows.length === 0}
+              className="btn-raised inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-brand-dark px-3 text-xs font-semibold text-white hover:bg-brand-primary disabled:bg-slate-300 sm:gap-2 sm:px-4 sm:text-sm"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span className="sm:hidden">Excel</span>
+              <span className="hidden sm:inline">Export Excel</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main */}
-      <main style={{ maxWidth: 1360, margin: '0 auto', padding: '28px 20px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        {/* Judul halaman operasional */}
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-brand-dark sm:text-3xl">
+            Resi PDF Parser
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Ekstrak resi PDF Autokirim (JNE, J&amp;T, J&amp;T Cargo, Lion Parcel), J&amp;T Official, dan Lion Parcel Official ke rekap Excel Hans Logistik.
+          </p>
+        </div>
 
-        <StatsBar rows={rows} fileCount={files.length} libOk={libOk} />
+        {/* Error state (PDF.js gagal load atau file gagal parse) */}
+        {(!libOk || errorBanner) && (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          >
+            <div className="flex items-start gap-2.5">
+              <svg className="mt-0.5 shrink-0 text-red-600" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+              <span>
+                {!libOk
+                  ? 'Mesin PDF.js gagal dimuat. Muat ulang halaman atau tempel teks resi lewat kolom Teks OCR.'
+                  : errorBanner}
+              </span>
+            </div>
+            {errorBanner && (
+              <button
+                type="button"
+                onClick={() => setErrorBanner('')}
+                aria-label="Tutup pesan error"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-red-700 hover:bg-red-100"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            )}
+          </div>
+        )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16, alignItems: 'start' }}>
+        {/* Ringkasan metrik nyata */}
+        <StatsBar rows={rows} fileCount={files.length} />
 
-          <div style={PANEL}>
-            <h2 style={{ fontSize: 14, fontWeight: 600, marginBottom: 16 }}>Upload PDF Resi</h2>
-            <DropZone files={files} onFiles={handleFiles} disabled={parsing} />
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 16, flexWrap: 'wrap', gap: 10 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer', color: 'var(--color-text-muted)' }}>
+        {/* Area Input Asimetris (RHYTHM 2): Upload PDF utama (7 kol) + Teks OCR pendamping (5 kol) */}
+        <section aria-label="Input resi" className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12 lg:gap-5">
+          <div className="card p-5 sm:p-6 lg:col-span-7">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-brand-dark">Upload PDF Resi</h2>
+                <p className="text-xs text-slate-600">
+                  Mendukung file satuan maupun PDF gabungan banyak halaman.
+                </p>
+              </div>
+              {status && !parsing && (
+                <span className="rounded-lg bg-brand-50 px-2.5 py-1 text-xs font-semibold text-brand-700">
+                  {status}
+                </span>
+              )}
+            </div>
+
+            <DropZone
+              files={files}
+              onFiles={handleFiles}
+              onRemoveFile={handleRemoveFile}
+              disabled={parsing}
+              triggerRef={fileInputRef}
+            />
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <label
+                htmlFor="merge-rows-checkbox"
+                className="inline-flex min-h-11 items-center gap-2.5 text-sm font-medium text-slate-700"
+              >
                 <input
+                  id="merge-rows-checkbox"
                   type="checkbox"
                   checked={merge}
                   onChange={e => setMerge(e.target.checked)}
-                  style={{ accentColor: 'var(--color-primary)', width: 14, height: 14 }}
+                  className="h-4 w-4 rounded border-slate-300 accent-brand-primary"
                 />
-                Append ke data yang ada
+                Gabung dengan data yang sudah ada
               </label>
+
               <button
-                style={parsing ? { ...BTN_BASE, opacity: 0.6 } : BTN_PRIMARY}
+                type="button"
                 onClick={handleParse}
-                disabled={parsing}
+                disabled={parsing || files.length === 0}
+                className="btn-raised inline-flex min-h-11 items-center gap-2 rounded-xl bg-brand-primary px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-dark disabled:bg-slate-300"
               >
                 {parsing ? (
                   <>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: 'spin 1s linear infinite' }}>
-                      <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+                    <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                      <path d="M21 12a9 9 0 1 1-6.219-8.56" />
                     </svg>
-                    Memproses…
+                    <span>Memproses...</span>
                   </>
                 ) : (
                   <>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                    Parse PDF
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                      <polygon points="5 3 19 12 5 21 5 3" />
+                    </svg>
+                    <span>Parse PDF</span>
                   </>
                 )}
               </button>
             </div>
+
+            {/* Loading state dengan progress bar jelas */}
             {parsing && (
-              <div style={{ marginTop: 14 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: 12, color: 'var(--color-text-muted)' }}>
-                  <span>{status}</span>
-                  <span>{progress}%</span>
+              <div className="mt-4 rounded-xl border border-brand-200 bg-brand-50/70 p-3" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-xs font-semibold text-brand-700">
+                  <span className="truncate">{status}</span>
+                  <span className="shrink-0 tabular-nums">{progress}%</span>
                 </div>
-                <div style={{ height: 4, borderRadius: 2, background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
-                  <div style={{ height: '100%', borderRadius: 2, background: 'var(--color-primary)', width: `${progress}%`, transition: 'width 0.3s ease' }} />
+                <div className="h-2 overflow-hidden rounded-full bg-brand-200/70">
+                  <div
+                    className="h-full rounded-full bg-brand-primary transition-all duration-200"
+                    style={{ width: `${progress}%` }}
+                  />
                 </div>
               </div>
             )}
-            {!parsing && status !== 'Menunggu file…' && (
-              <p style={{ marginTop: 12, fontSize: 12, color: 'var(--color-text-muted)' }}>{status}</p>
-            )}
           </div>
 
-          <div style={PANEL}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+          {/* Teks OCR: terbuka di desktop, collapsible di mobile agar tabel tidak terdorong jauh */}
+          <div className="card p-5 sm:p-6 lg:col-span-5">
+            <div className="flex items-center justify-between gap-2">
               <div>
-                <h2 style={{ fontSize: 14, fontWeight: 600 }}>Teks OCR</h2>
-                <p style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2 }}>Paste teks dari PDF scan</p>
+                <h2 className="text-base font-bold text-brand-dark">Teks OCR Manual</h2>
+                <p className="text-xs text-slate-600">Cadangan untuk resi scan gambar</p>
               </div>
-              <button style={BTN_BASE} onClick={handleParseText} disabled={!ocrText.trim()}>Parse</button>
+              <button
+                type="button"
+                aria-expanded={ocrOpenMobile}
+                aria-controls="ocr-panel-body"
+                onClick={() => setOcrOpenMobile(v => !v)}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-brand-dark lg:hidden"
+              >
+                {ocrOpenMobile ? 'Tutup' : 'Buka'}
+              </button>
             </div>
-            <textarea
-              value={ocrText}
-              onChange={e => setOcrText(e.target.value)}
-              placeholder="Paste hasil OCR di sini…"
-              style={{
-                width: '100%',
-                minHeight: 160,
-                resize: 'vertical',
-                background: 'var(--color-bg)',
-                border: '1px solid var(--color-border)',
-                borderRadius: 'var(--radius-md)',
-                padding: '12px',
-                color: 'var(--color-text)',
-                fontSize: 13,
-                fontFamily: 'var(--font-mono)',
-                outline: 'none',
-                lineHeight: 1.7,
-              }}
-            />
-            <p style={{ marginTop: 8, fontSize: 11, color: 'var(--color-text-faint)', lineHeight: 1.6 }}>
-              Gunakan untuk PDF scan yang tidak bisa dibaca otomatis.
-            </p>
-          </div>
-        </div>
 
-        {/* Pengaturan Toko & Output Excel */}
-        <div style={{ ...PANEL, padding: '18px 24px' }}>
-          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', flex: 1, minWidth: 280 }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: '1 1 280px', maxWidth: 380 }}>
-                <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'flex', alignItems: 'center', gap: 6 }}>
-                  Toko Pengirim (17 Toko Hans Logistik)
+            <div id="ocr-panel-body" className={`mt-4 ${ocrOpenMobile ? 'block' : 'hidden lg:block'}`}>
+              <label htmlFor="ocr-textarea" className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Tempel teks hasil scan resi
+              </label>
+              <textarea
+                id="ocr-textarea"
+                value={ocrText}
+                onChange={e => setOcrText(e.target.value)}
+                placeholder="Tempel teks resi dari hasil scan PDF di sini..."
+                rows={5}
+                className="field min-h-[126px] resize-y font-mono text-xs leading-relaxed"
+              />
+              <div className="mt-3 flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleParseText}
+                  disabled={!ocrText.trim()}
+                  className="btn-raised-quiet inline-flex min-h-11 items-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-brand-dark hover:border-brand-primary disabled:opacity-45"
+                >
+                  Parse Teks
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Panel Rekap Toko + Hasil Parsing */}
+        <section id="hasil" aria-label="Hasil parsing dan pengaturan Excel" className="card overflow-hidden">
+          {/* Bar Pengaturan Toko & Output Excel */}
+          <div className="border-b border-slate-200/80 bg-brand-50/60 px-4 py-4 sm:px-6">
+            <div className="grid grid-cols-1 items-end gap-3 md:grid-cols-12">
+              <div className="md:col-span-5">
+                <div className="mb-1.5 flex items-center gap-2">
+                  <label htmlFor="store-select" className="text-xs font-semibold text-brand-dark">
+                    Toko Pengirim (17 Toko Hans Logistik)
+                  </label>
                   {selectedStore && !manualStore && (
-                    <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 9999, background: 'var(--color-primary-dim)', color: 'var(--color-primary)', textTransform: 'none', letterSpacing: 0 }}>
+                    <span className="rounded-md border border-brand-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-brand-700">
                       Auto-detect
                     </span>
                   )}
-                </span>
+                </div>
                 <select
+                  id="store-select"
                   value={selectedStoreId}
                   onChange={e => handleSelectStore(e.target.value)}
-                  style={{ ...INPUT_STYLE, width: '100%', cursor: 'pointer' }}
+                  className="field min-h-11"
                 >
                   <option value="">Otomatis dari resi (per baris)</option>
                   {STORES.map(s => (
-                    <option key={s.id} value={s.id} style={{ background: '#161b22', color: '#fff' }}>
+                    <option key={s.id} value={s.id}>
                       {s.name} ({s.id})
                     </option>
                   ))}
                 </select>
-              </label>
+              </div>
 
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: '0 1 210px', minWidth: 160 }}>
-                <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+              <div className="md:col-span-3">
+                <label htmlFor="kota-pengirim-input" className="mb-1.5 block text-xs font-semibold text-brand-dark">
                   Kota Pengirim
-                </span>
+                </label>
                 <input
+                  id="kota-pengirim-input"
                   type="text"
                   value={kotaPengirim}
                   onChange={e => handleKotaChange(e.target.value)}
                   placeholder={selectedStore ? selectedStore.kota : 'Otomatis ikut toko'}
-                  style={{ ...INPUT_STYLE, width: '100%' }}
+                  className="field min-h-11"
                 />
-              </label>
-            </div>
-
-            {exportPreviewName && (
-              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', textAlign: 'right' }}>
-                <div style={{ fontSize: 11, color: 'var(--color-text-faint)' }}>File output Excel</div>
-                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--color-text)' }}>
-                  {exportPreviewName}
-                </div>
               </div>
-            )}
-          </div>
-        </div>
 
-        {/* Hasil Parsing */}
-        <div id="hasil" style={PANEL}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
+              <div className="md:col-span-4 md:text-right">
+                <p className="text-xs font-medium text-slate-600">Preview Nama File Excel</p>
+                <p
+                  className="mt-1 truncate font-mono text-xs font-semibold text-brand-dark"
+                  title={exportPreviewName || 'Belum ada data'}
+                >
+                  {exportPreviewName || 'Rekap [Nama Toko] [DD-MM-YYYY].xlsx'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Toolbar Pencarian & Aksi Ekspor */}
+          <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
             <div>
-              <h2 style={{ fontSize: 14, fontWeight: 600 }}>Hasil Parsing</h2>
-              <p style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                {rows.length > 0 ? `${rows.length} resi · Klik sel untuk edit · Klik badge COD/Non-COD untuk toggle` : 'Belum ada data'}
+              <h2 className="text-base font-bold text-brand-dark">Hasil Parsing</h2>
+              <p className="text-xs text-slate-600">
+                {rows.length > 0
+                  ? `${rows.length} resi siap diperiksa. Klik sel untuk mengedit atau klik status COD untuk mengubah.`
+                  : 'Tabel rekap akan muncul di sini setelah proses parsing.'}
               </p>
             </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <div style={{ position: 'relative' }}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--color-text-faint)" strokeWidth="2" style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}>
-                  <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+
+            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+              <div className="relative w-full sm:w-56">
+                <label htmlFor="search-resi" className="sr-only">
+                  Cari resi, penerima, atau kecamatan
+                </label>
+                <svg
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500"
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.35-4.35" />
                 </svg>
                 <input
-                  placeholder="Cari resi…"
+                  id="search-resi"
+                  type="search"
+                  placeholder="Cari waybill, penerima..."
                   value={search}
                   onChange={e => setSearch(e.target.value)}
-                  style={{ ...INPUT_STYLE, padding: '7px 12px 7px 32px', width: 200, transition: 'border-color 0.15s' }}
+                  className="field min-h-11 pl-9"
                 />
               </div>
-              <button style={BTN_BASE} onClick={handleCopyTSV}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
-                Copy TSV
-              </button>
-              <button style={BTN_SUCCESS} onClick={handleExportXlsx}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-                Export Excel
-              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyTSV}
+                  disabled={rows.length === 0}
+                  className="btn-raised-quiet inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-semibold text-slate-700 hover:border-slate-300 disabled:opacity-45 sm:flex-initial"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <rect width="14" height="14" x="8" y="8" rx="2" />
+                    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                  </svg>
+                  Copy TSV
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportXlsx}
+                  disabled={rows.length === 0}
+                  className="btn-raised inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-brand-dark px-4 text-sm font-semibold text-white hover:bg-brand-primary disabled:bg-slate-300 sm:flex-initial"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  Export Excel
+                </button>
+              </div>
             </div>
           </div>
-          <ResultTable rows={rows} search={search} onUpdate={handleUpdateRow} onDelete={handleDeleteRow} />
-        </div>
 
-        <p style={{ textAlign: 'center', fontSize: 11, color: 'var(--color-text-faint)', paddingBottom: 16 }}>
-          Resi PDF Parser · Hans Logistik
-        </p>
+          <ResultTable
+            rows={rows}
+            search={search}
+            onUpdate={handleUpdateRow}
+            onDelete={handleDeleteRow}
+            onClearSearch={() => setSearch('')}
+            onOpenPicker={() => fileInputRef.current?.click()}
+          />
+        </section>
       </main>
 
-      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+      <footer className="mt-auto border-t border-slate-200/80 bg-white">
+        <div className="mx-auto flex max-w-7xl flex-col gap-1 px-4 py-4 text-xs text-slate-600 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+          <div className="flex items-center gap-2 font-semibold text-brand-dark">
+            <Logo className="h-5 w-auto" />
+            <span>PT HANS LOGISTIK INDONESIA</span>
+          </div>
+          <p>Resi PDF Parser · Format Rekap Laporan Hans Logistik</p>
+        </div>
+      </footer>
+
       <Toast toasts={toasts} onDismiss={dismiss} />
     </div>
   )
