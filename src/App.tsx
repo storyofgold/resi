@@ -1,8 +1,9 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback, useMemo } from 'react'
 import type { ResiRow } from './types'
-import { parsePdfFile, buildRow, isLibraryReady } from './lib/parser'
+import { parsePdfFile, parseRawText, isLibraryReady } from './lib/parser'
+import { STORES, getStoreById } from './lib/stores'
 import { copyTSV } from './lib/export'
-import { exportXlsx } from './lib/exportXlsx'
+import { exportXlsx, buildExportFilename } from './lib/exportXlsx'
 import { useToast } from './hooks/useToast'
 
 import Logo from './components/Logo'
@@ -46,6 +47,25 @@ const PANEL: React.CSSProperties = {
   padding: '24px',
 }
 
+const INPUT_STYLE: React.CSSProperties = {
+  background: 'var(--color-bg)',
+  border: '1px solid var(--color-border)',
+  borderRadius: 'var(--radius-md)',
+  padding: '7px 12px',
+  color: 'var(--color-text)',
+  fontSize: 13,
+  outline: 'none',
+}
+
+function pickMajorityStoreId(rows: ResiRow[]): string {
+  const counts: Record<string, number> = {}
+  for (const r of rows) {
+    if (r.tokoId) counts[r.tokoId] = (counts[r.tokoId] || 0) + 1
+  }
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]
+  return top ? top[0] : ''
+}
+
 export default function App() {
   const [files, setFiles] = useState<File[]>([])
   const [rows, setRows] = useState<ResiRow[]>([])
@@ -55,15 +75,73 @@ export default function App() {
   const [search, setSearch] = useState('')
   const [merge, setMerge] = useState(true)
   const [ocrText, setOcrText] = useState('')
-  const [libOk, setLibOk] = useState(false)
+  const [libOk] = useState(() => isLibraryReady())
+
+  // Pengaturan Toko & Kota Pengirim untuk Output Excel
+  const [selectedStoreId, setSelectedStoreId] = useState('')
+  const [manualStore, setManualStore] = useState(false)
+  const [kotaPengirim, setKotaPengirim] = useState('')
+
   const { toasts, toast, dismiss } = useToast()
 
-  useEffect(() => {
-    setLibOk(isLibraryReady())
-  }, [])
+  const selectedStore = useMemo(() => getStoreById(selectedStoreId), [selectedStoreId])
+
+  const exportPreviewName = useMemo(
+    () => (rows.length ? buildExportFilename(rows, selectedStore?.name) : ''),
+    [rows, selectedStore]
+  )
+
+  const handleSelectStore = (storeId: string) => {
+    setSelectedStoreId(storeId)
+    setManualStore(Boolean(storeId))
+    const store = getStoreById(storeId)
+    if (store) {
+      setKotaPengirim(store.kota)
+      setRows(prev =>
+        prev.map(r => ({
+          ...r,
+          pengirim: store.name,
+          kotaPengirim: store.kota,
+          tokoId: store.id,
+        }))
+      )
+    } else {
+      setKotaPengirim('')
+    }
+  }
+
+  const handleKotaChange = (kota: string) => {
+    setKotaPengirim(kota)
+    if (kota.trim()) {
+      setRows(prev => prev.map(r => ({ ...r, kotaPengirim: kota })))
+    }
+  }
+
+  const applyStoreSelection = (incoming: ResiRow[]): ResiRow[] => {
+    if (manualStore && selectedStore) {
+      const kota = kotaPengirim.trim() || selectedStore.kota
+      return incoming.map(r => ({
+        ...r,
+        pengirim: selectedStore.name,
+        kotaPengirim: kota,
+        tokoId: selectedStore.id,
+      }))
+    }
+    return incoming
+  }
+
+  const syncAutoDetectedStore = (allRows: ResiRow[]) => {
+    if (manualStore) return
+    const detectedId = pickMajorityStoreId(allRows)
+    if (!detectedId) return
+    const store = getStoreById(detectedId)
+    if (!store) return
+    setSelectedStoreId(store.id)
+    setKotaPengirim(store.kota)
+  }
 
   const handleFiles = useCallback((chosen: File[]) => {
-    const pdfs = chosen.filter(f => f.type === 'application/pdf' || f.name.endsWith('.pdf'))
+    const pdfs = chosen.filter(f => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'))
     if (!pdfs.length) { toast('Hanya file PDF yang diterima.', 'warn'); return }
     setFiles(pdfs)
     toast(`${pdfs.length} file PDF siap.`, 'info')
@@ -75,14 +153,14 @@ export default function App() {
 
     setParsing(true)
     setProgress(0)
-    const newRows: ResiRow[] = []
+    const parsed: ResiRow[] = []
 
     for (let i = 0; i < files.length; i++) {
       setStatus(`Memproses ${i + 1}/${files.length}: ${files[i].name}`)
       setProgress(Math.round((i / files.length) * 100))
       try {
         const result = await parsePdfFile(files[i])
-        if (result.length) newRows.push(...result)
+        if (result.length) parsed.push(...result)
         else toast(`Tidak ada resi ditemukan: ${files[i].name}`, 'warn')
       } catch (err) {
         console.error(err)
@@ -90,41 +168,60 @@ export default function App() {
       }
     }
 
+    const adjusted = applyStoreSelection(parsed)
+    const nextRows = merge ? [...rows, ...adjusted] : adjusted
     setProgress(100)
-    setRows(r => merge ? [...r, ...newRows] : newRows)
-    setStatus(`Selesai! ${newRows.length} resi ditemukan.`)
-    toast(`${newRows.length} resi berhasil diparsing.`, 'ok')
+    setRows(nextRows)
+    syncAutoDetectedStore(nextRows)
+    setStatus(`Selesai! ${parsed.length} resi ditemukan.`)
+    toast(`${parsed.length} resi berhasil diparsing.`, 'ok')
     setParsing(false)
   }
 
   const handleParseText = () => {
     const raw = ocrText.trim()
     if (!raw) { toast('Teks kosong.', 'warn'); return }
-    const row = buildRow(raw, 'teks-manual', 0)
-    setRows(r => merge ? [...r, row] : [row])
+    const parsed = applyStoreSelection(parseRawText(raw, 'teks-manual'))
+    const nextRows = merge ? [...rows, ...parsed] : parsed
+    setRows(nextRows)
+    syncAutoDetectedStore(nextRows)
     setOcrText('')
-    toast('Berhasil diparsing dari teks.', 'ok')
+    toast(`${parsed.length} resi berhasil diparsing dari teks.`, 'ok')
   }
+
+  const handleUpdateRow = useCallback((id: string, patch: Partial<ResiRow>) => {
+    setRows(prev => prev.map(r => (r._id === id ? { ...r, ...patch } : r)))
+  }, [])
+
+  const handleDeleteRow = useCallback((id: string) => {
+    setRows(prev => prev.filter(r => r._id !== id))
+  }, [])
 
   const handleClear = () => {
     setRows([])
     setFiles([])
     setStatus('Menunggu file…')
     setProgress(0)
+    if (!manualStore) {
+      setSelectedStoreId('')
+      setKotaPengirim('')
+    }
     toast('Data dibersihkan.', 'info')
   }
 
   const handleCopyTSV = () => {
     if (!rows.length) { toast('Tidak ada data untuk disalin.', 'warn'); return }
-    copyTSV(rows)
+    copyTSV(rows, selectedStore?.name, kotaPengirim)
     toast('TSV berhasil disalin ke clipboard.', 'ok')
   }
 
   const handleExportXlsx = () => {
     if (!rows.length) { toast('Tidak ada data untuk diekspor.', 'warn'); return }
-    const label = rows[0]?.keterangan?.split(' #')[0].replace(/\.pdf$/i, '') ?? 'resi'
-    exportXlsx(rows, `${label}.xlsx`)
-    toast('File Excel sedang diunduh.', 'ok')
+    const fname = exportXlsx(rows, {
+      storeName: selectedStore?.name,
+      kotaPengirim: kotaPengirim.trim() || selectedStore?.kota,
+    })
+    toast(`Mengunduh ${fname}`, 'ok')
   }
 
   return (
@@ -145,12 +242,12 @@ export default function App() {
           zIndex: 100,
         }}
       >
-        <div style={{ maxWidth: 1280, margin: '0 auto', padding: '0 20px', height: 60, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <div style={{ maxWidth: 1360, margin: '0 auto', padding: '0 20px', height: 60, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <Logo />
             <div>
               <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: '-0.02em' }}>Resi PDF Parser</div>
-              <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>Hans Logistik</div>
+              <div style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>Hans Logistik · JNE · J&amp;T · J&amp;T Cargo · Lion Parcel</div>
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -164,11 +261,11 @@ export default function App() {
       </header>
 
       {/* Main */}
-      <main style={{ maxWidth: 1280, margin: '0 auto', padding: '28px 20px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <main style={{ maxWidth: 1360, margin: '0 auto', padding: '28px 20px', display: 'flex', flexDirection: 'column', gap: 20 }}>
 
         <StatsBar rows={rows} fileCount={files.length} libOk={libOk} />
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: 16, alignItems: 'start' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16, alignItems: 'start' }}>
 
           <div style={PANEL}>
             <h2 style={{ fontSize: 14, fontWeight: 600, marginBottom: 16 }}>Upload PDF Resi</h2>
@@ -252,12 +349,65 @@ export default function App() {
           </div>
         </div>
 
+        {/* Pengaturan Toko & Output Excel */}
+        <div style={{ ...PANEL, padding: '18px 24px' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', flex: 1, minWidth: 280 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: '1 1 280px', maxWidth: 380 }}>
+                <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  Toko Pengirim (17 Toko Hans Logistik)
+                  {selectedStore && !manualStore && (
+                    <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 9999, background: 'var(--color-primary-dim)', color: 'var(--color-primary)', textTransform: 'none', letterSpacing: 0 }}>
+                      Auto-detect
+                    </span>
+                  )}
+                </span>
+                <select
+                  value={selectedStoreId}
+                  onChange={e => handleSelectStore(e.target.value)}
+                  style={{ ...INPUT_STYLE, width: '100%', cursor: 'pointer' }}
+                >
+                  <option value="">Otomatis dari resi (per baris)</option>
+                  {STORES.map(s => (
+                    <option key={s.id} value={s.id} style={{ background: '#161b22', color: '#fff' }}>
+                      {s.name} ({s.id})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: '0 1 210px', minWidth: 160 }}>
+                <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  Kota Pengirim
+                </span>
+                <input
+                  type="text"
+                  value={kotaPengirim}
+                  onChange={e => handleKotaChange(e.target.value)}
+                  placeholder={selectedStore ? selectedStore.kota : 'Otomatis ikut toko'}
+                  style={{ ...INPUT_STYLE, width: '100%' }}
+                />
+              </label>
+            </div>
+
+            {exportPreviewName && (
+              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', textAlign: 'right' }}>
+                <div style={{ fontSize: 11, color: 'var(--color-text-faint)' }}>File output Excel</div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--color-text)' }}>
+                  {exportPreviewName}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Hasil Parsing */}
         <div id="hasil" style={PANEL}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
             <div>
               <h2 style={{ fontSize: 14, fontWeight: 600 }}>Hasil Parsing</h2>
               <p style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2 }}>
-                {rows.length > 0 ? `${rows.length} resi · Double-click sel untuk edit` : 'Belum ada data'}
+                {rows.length > 0 ? `${rows.length} resi · Klik sel untuk edit · Klik badge COD/Non-COD untuk toggle` : 'Belum ada data'}
               </p>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -269,7 +419,7 @@ export default function App() {
                   placeholder="Cari resi…"
                   value={search}
                   onChange={e => setSearch(e.target.value)}
-                  style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', padding: '7px 12px 7px 32px', color: 'var(--color-text)', fontSize: 13, outline: 'none', width: 200, transition: 'border-color 0.15s' }}
+                  style={{ ...INPUT_STYLE, padding: '7px 12px 7px 32px', width: 200, transition: 'border-color 0.15s' }}
                 />
               </div>
               <button style={BTN_BASE} onClick={handleCopyTSV}>
@@ -282,7 +432,7 @@ export default function App() {
               </button>
             </div>
           </div>
-          <ResultTable rows={rows} search={search} />
+          <ResultTable rows={rows} search={search} onUpdate={handleUpdateRow} onDelete={handleDeleteRow} />
         </div>
 
         <p style={{ textAlign: 'center', fontSize: 11, color: 'var(--color-text-faint)', paddingBottom: 16 }}>

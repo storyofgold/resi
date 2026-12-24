@@ -2,10 +2,15 @@ export interface ResiRow {
   _id: string
   tanggal: string
   waybill: string
+  pengirim: string
+  kotaPengirim: string
   penerima: string
   kecamatan: string
   biaya: number
   cod: number
+  metodePembayaran: string
+  ekspedisi: string
+  tokoId: string
   keterangan: string
 }
 
